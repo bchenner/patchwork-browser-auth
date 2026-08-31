@@ -1,0 +1,26 @@
+{
+  "manifest_version": 3,
+  "name": "PatchWork Browser Auth",
+  "description": "Lets PatchWork generate through the Google account you are already signed into, in this browser.",
+  "version": "0.1.0",
+  "permissions": [
+    "alarms",
+    "cookies",
+    "tabs",
+    "scripting",
+    "storage"
+  ],
+  "host_permissions": [
+    "https://labs.google/*",
+    "*://*.google.com/*",
+    "http://127.0.0.1/*",
+    "http://localhost/*"
+  ],
+  "background": {
+    "service_worker": "src/background.js"
+  },
+  "action": {
+    "default_popup": "src/popup.html",
+    "default_title": "PatchWork Browser Auth"
+  }
+}

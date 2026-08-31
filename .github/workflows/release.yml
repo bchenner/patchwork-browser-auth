@@ -1,0 +1,55 @@
+# Tag -> a zip anyone can download and "Load unpacked".
+#
+# Chrome refuses to install a .crx that did not come from the Web Store, so a
+# signed package would be a file nobody can use. A plain zip of the same loose
+# files Chrome wants is the honest artefact: unzip, Load unpacked, done.
+#
+# The zip's top level is the extension itself, NOT a wrapper directory. Chrome's
+# "Load unpacked" asks for the folder containing manifest.json, and a zip that
+# unpacks into ./patchwork-browser-auth/ is a folder people pick wrongly on the
+# first try every time.
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # The tag and the manifest must agree. They are edited in different files
+      # by different hands, and a release whose zip reports a different version
+      # than its tag is untraceable the moment anyone reports a bug against it.
+      - name: Tag matches manifest version
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          set -euo pipefail
+          tag="${GITHUB_REF_NAME#v}"
+          man=$(node -p "require('./manifest.json').version")
+          echo "tag=$tag manifest=$man"
+          [ "$tag" = "$man" ] || { echo "::error::tag v$tag does not match manifest $man"; exit 1; }
+
+      - name: Build the zip
+        run: |
+          set -euo pipefail
+          ver=$(node -p "require('./manifest.json').version")
+          zip -r "patchwork-browser-auth-$ver.zip" manifest.json src README.md LICENSE
+          unzip -l "patchwork-browser-auth-$ver.zip"
+
+      - name: Publish
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" --generate-notes ./*.zip
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: extension
+          path: ./*.zip

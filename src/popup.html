@@ -1,0 +1,50 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<style>
+  :root { color-scheme: light dark; }
+  body {
+    width: 300px; margin: 0; padding: 14px;
+    font: 13px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif;
+    background: Canvas; color: CanvasText;
+  }
+  h1 { font-size: 13px; font-weight: 600; margin: 0 0 10px; }
+  .row { display: flex; align-items: center; gap: 8px; margin: 6px 0; }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: #9aa0a6; flex: none; }
+  .dot.ok { background: #34a853; }
+  .dot.bad { background: #ea4335; }
+  .dot.warn { background: #fbbc04; }
+  .muted { opacity: .65; }
+  label { display: block; margin: 12px 0 4px; font-weight: 600; }
+  input {
+    width: 100%; box-sizing: border-box; padding: 6px 8px;
+    border: 1px solid rgba(128,128,128,.45); border-radius: 6px;
+    background: transparent; color: inherit; font: inherit;
+  }
+  button {
+    margin-top: 8px; width: 100%; padding: 7px;
+    border: 0; border-radius: 6px; background: #1a73e8; color: #fff;
+    font: inherit; font-weight: 600; cursor: pointer;
+  }
+  button:disabled { opacity: .5; cursor: default; }
+  .err { color: #ea4335; margin-top: 8px; word-break: break-word; }
+  .hint { margin-top: 10px; font-size: 12px; }
+</style>
+</head>
+<body>
+  <h1>PatchWork Browser Auth</h1>
+
+  <div class="row"><span class="dot" id="dot-pair"></span><span id="txt-pair">Not paired</span></div>
+  <div class="row"><span class="dot" id="dot-app"></span><span id="txt-app">PatchWork not reachable</span></div>
+  <div class="row"><span class="dot" id="dot-tab"></span><span id="txt-tab">No Flow tab</span></div>
+
+  <label for="code">Pairing code</label>
+  <input id="code" placeholder="paste from PatchWork → Accounts" autocomplete="off" spellcheck="false">
+  <button id="save">Pair with PatchWork</button>
+
+  <div class="err" id="err" hidden></div>
+  <div class="hint muted">PatchWork shows this code in Settings → Accounts. It stays on this machine.</div>
+  <script src="popup.js"></script>
+</body>
+</html>
