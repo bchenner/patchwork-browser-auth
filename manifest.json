@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "PatchWork Browser Auth",
   "description": "Lets PatchWork generate through the Google account you are already signed into, in this browser.",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "permissions": [
     "alarms",
     "cookies",

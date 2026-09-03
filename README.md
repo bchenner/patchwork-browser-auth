@@ -46,7 +46,13 @@ Three lights should go green.
 |---|---|
 | Paired | The code was not pasted, or was pasted wrong. Copy it again. |
 | PatchWork is listening | The app is not running, or is running as a different user. |
-| Flow tab | Not an error before your first generation — a tab opens when one is needed. |
+| Flow tab | Not an error before your first generation — a Flow tab opens when one is needed. |
+
+The verification runs in a **Flow** tab specifically (`labs.google/fx/tools/flow`),
+because only the Flow pages load Google's verification script — the plain
+`labs.google` home page does not. You do not have to open one: if none is present
+when a generation needs it, the extension opens one in the background. If you keep
+one open, keep it on the Flow tool page.
 
 Chrome will warn about developer-mode extensions on startup. That is Chrome
 describing how this was installed; nothing is wrong.

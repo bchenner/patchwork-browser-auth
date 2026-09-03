@@ -51,6 +51,8 @@ const OPEN_COOLDOWN_MS = 60000;
 
 let polling = false;
 let lastOpenAt = 0;
+/** The Flow tab this extension opened for itself, if it is still around. */
+let ownedTabId = null;
 let status = { paired: false, connected: false, lastError: '', lastJobAt: 0, tab: 'closed' };
 
 // ─── pairing ────────────────────────────────────────────────
@@ -90,30 +92,99 @@ async function call(path, { method = 'GET', body = null, timeoutMs = 35000 } = {
 // ─── the working tab ────────────────────────────────────────
 
 /**
- * A labs.google tab to run in — any one will do.
+ * The tab to mint in: a FLOW page, and only a Flow page.
+ *
+ * Pure, so it is tested without a browser (tests/desktop/ext-background.test.mjs).
+ *
+ * The first version took any labs.google tab, most recently touched first. The
+ * labs.google HOME page carries no reCAPTCHA script at all, so a user who had
+ * signed in there and left that tab open — or merely clicked it last — handed
+ * us a page that could never mint, twice, on every take, while their Flow tab
+ * sat one place lower in the sort. Every /fx route loads the script, and the
+ * Flow tool page is the one this was built against, so that is the filter: the
+ * URL must contain /tools/flow (which also covers locale prefixes and
+ * /project/<id> routes) and must not have bounced to accounts.google.com.
+ *
+ * Discarded tabs are skipped: executeScript against one hangs rather than
+ * fails. A tab this extension opened itself is preferred over the user's own,
+ * because nobody is editing in it — nothing we do there interrupts anyone.
+ * `exclude` holds tabs that already answered "no verification script" during
+ * this job; they are Flow URLs whose page is broken, and asking again gets the
+ * same answer.
+ */
+function chooseFlowTab(tabs, preferredId, exclude) {
+    const usable = (tabs || []).filter((t) => t && t.id != null
+        && typeof t.url === 'string'
+        && t.url.includes('/tools/flow')
+        && !t.url.includes('accounts.google.com')
+        && !t.discarded
+        && !(exclude && exclude.has(t.id)));
+    if (!usable.length) return null;
+    const own = usable.find((t) => t.id === preferredId);
+    if (own) return own.id;
+    usable.sort((a, b) => (b.lastAccessed || 0) - (a.lastAccessed || 0));
+    return usable[0].id;
+}
+
+/** Resolve when a tab reports status 'complete', or after `ms` regardless. */
+function awaitTabLoad(tabId, ms) {
+    return new Promise((resolve) => {
+        const done = () => { chrome.tabs.onUpdated.removeListener(listener); resolve(); };
+        const listener = (id, info) => { if (id === tabId && info.status === 'complete') done(); };
+        chrome.tabs.onUpdated.addListener(listener);
+        setTimeout(done, ms);
+    });
+}
+
+/**
+ * A Flow tab to run in, opening one when there is none.
  *
  * It does NOT need to be signed in. The token carries no identity, so a tab
  * belonging to nobody is not a degraded case, it is the safe one: it cannot
  * contribute the wrong account's session by accident.
+ *
+ * The cooldown is on CREATING tabs, never on using one. The old rule refused to
+ * mint at all for a minute after opening a tab — including in the tab it had
+ * just opened, once that tab was ready.
  */
-async function findFlowTab() {
+async function findFlowTab(exclude) {
     const tabs = await chrome.tabs.query({ url: 'https://labs.google/*' });
-    if (tabs.length) {
-        // Most recently touched, so a tab the user is actually using wins over
-        // one that has been parked for a week.
-        tabs.sort((a, b) => (b.lastAccessed || 0) - (a.lastAccessed || 0));
-        return tabs[0].id;
+    const picked = chooseFlowTab(tabs, ownedTabId, exclude);
+    if (picked != null) return picked;
+
+    // Our own tab exists but did not qualify. If it is still loading, wait for
+    // it rather than open a second one beside it.
+    if (ownedTabId != null && !(exclude && exclude.has(ownedTabId))) {
+        try {
+            const own = await chrome.tabs.get(ownedTabId);
+            if (own && own.status !== 'complete') {
+                await awaitTabLoad(own.id, TAB_LOAD_MS);
+                await new Promise((r) => setTimeout(r, SETTLE_MS));
+                return own.id;
+            }
+        } catch (_) { ownedTabId = null; }
     }
-    if (Date.now() - lastOpenAt < OPEN_COOLDOWN_MS) return null;
+
+    if (Date.now() - lastOpenAt < OPEN_COOLDOWN_MS) {
+        throw new Error('no Flow tab is open, and one was opened too recently to open another — '
+            + `open ${FLOW_URL} in this browser`);
+    }
     lastOpenAt = Date.now();
 
     const tab = await chrome.tabs.create({ url: FLOW_URL, active: false });
-    await new Promise((resolve) => {
-        const done = () => { chrome.tabs.onUpdated.removeListener(listener); resolve(); };
-        const listener = (id, info) => { if (id === tab.id && info.status === 'complete') done(); };
-        chrome.tabs.onUpdated.addListener(listener);
-        setTimeout(done, TAB_LOAD_MS);
-    });
+    ownedTabId = tab.id;
+    try { await chrome.tabs.update(tab.id, { autoDiscardable: false }); } catch (_) { }
+    await awaitTabLoad(tab.id, TAB_LOAD_MS);
+
+    // Where did it land? A fresh Flow tab that left labs.google (sign-in,
+    // consent) is a browser that needs the user, and naming the URL makes the
+    // fix obvious. G-Labs' helper handles the same case with a longer wait and
+    // no message; a message is the thing that would have shortened this bug.
+    let landed = '';
+    try { landed = (await chrome.tabs.get(tab.id)).url || ''; } catch (_) { }
+    if (landed && !landed.startsWith('https://labs.google/')) {
+        throw new Error(`the Flow tab was redirected to ${landed} — finish signing in to labs.google in this browser`);
+    }
     await new Promise((r) => setTimeout(r, SETTLE_MS));
     return tab.id;
 }
@@ -139,35 +210,71 @@ async function runInPage(tabId, func, args) {
 
 // ─── the jobs ───────────────────────────────────────────────
 
-/** Runs in the page's own world. Closes over nothing. */
+/**
+ * Runs in the page's own world. Closes over nothing — chrome.scripting
+ * serialises this function, so every value it needs arrives as an argument.
+ *
+ * Every answer carries WHERE it ran and whether the reCAPTCHA script tag is even
+ * on the page. Those two facts split "not ready" into the two cases the caller
+ * treats differently, and they turn the least useful error this extension ever
+ * produced — "no verification script on this page", page unnamed — into one
+ * that says which page.
+ */
 function mintInPage(siteKey, action) {
     return (async () => {
+        const where = {
+            url: location.href,
+            hasScript: !!document.querySelector('script[src*="recaptcha/enterprise"]'),
+        };
         const g = window.grecaptcha && window.grecaptcha.enterprise;
-        if (!g || !g.execute) return { error: 'not ready: no verification script on this page' };
+        if (!g || !g.ready) return { ...where, error: 'not ready: no verification script on this page' };
         try {
-            if (g.ready) await new Promise((r) => g.ready(r));
-            const token = await g.execute(siteKey, { action });
-            return token ? { token, userAgent: navigator.userAgent } : { error: 'no token returned' };
+            await new Promise((r) => g.ready(r));
+            if (!g.execute) return { ...where, error: 'not ready: the verification script has not initialised' };
+            const token = await Promise.race([
+                g.execute(siteKey, { action }),
+                new Promise((_, rej) => setTimeout(() => rej(new Error('Google did not answer the verification in time')), 20000)),
+            ]);
+            return token ? { ...where, token, userAgent: navigator.userAgent } : { ...where, error: 'no token returned' };
         } catch (e) {
-            return { error: String((e && e.message) || e) };
+            return { ...where, error: String((e && e.message) || e) };
         }
     })();
 }
 
+/**
+ * Mint, on a page that can.
+ *
+ * Two "not ready" answers, two responses. A page that HAS the script tag but no
+ * `execute` yet is booting: wait two seconds and ask the same tab again. A page
+ * with NO script tag will never mint — it is the wrong page, an error boundary,
+ * or reCAPTCHA is blocked in this browser — so retrying it is asking the same
+ * question twice: drop it for this job, find or open a Flow tab, and try once
+ * there. Every failure names the URL it happened on.
+ */
 async function mintCaptcha({ siteKey, action }) {
-    const tabId = await findFlowTab();
-    if (!tabId) throw new Error('no labs.google tab is open, and one was opened too recently to try again');
-    status.tab = 'open';
-
+    const exclude = new Set();
+    let tabId = await findFlowTab(exclude);
     let out = await runInPage(tabId, mintInPage, [siteKey, action]);
-    // "not ready" clears on its own in a second or two while the script boots.
-    // Every other failure is reported as-is: retrying something we do not
-    // understand only doubles the wait before the same answer.
+
     if (!out?.token && /not ready/i.test(String(out?.error || ''))) {
-        await new Promise((r) => setTimeout(r, 2000));
-        out = await runInPage(tabId, mintInPage, [siteKey, action]);
+        if (out?.hasScript) {
+            await new Promise((r) => setTimeout(r, 2000));
+            out = await runInPage(tabId, mintInPage, [siteKey, action]);
+        } else {
+            exclude.add(tabId);
+            tabId = await findFlowTab(exclude);
+            out = await runInPage(tabId, mintInPage, [siteKey, action]);
+        }
     }
-    if (!out?.token) throw new Error(out?.error || 'could not verify the request');
+    if (!out?.token) {
+        const where = out?.url ? ` on ${out.url}` : '';
+        throw new Error((out?.error || 'could not verify the request') + where);
+    }
+    // "Flow tab ready" in the popup means a mint SUCCEEDED here, not that a tab
+    // was found — the old flag lit before the attempt and stayed lit through
+    // every failure.
+    status.tab = 'open';
     return { token: out.token, userAgent: out.userAgent };
 }
 
@@ -281,6 +388,8 @@ async function pump() {
 // Three timers, none of them doing work: they exist to wake a service worker
 // Chrome keeps stopping. The 30s alarm is the floor Chrome enforces on
 // `periodInMinutes`; the two shorter self-rescheduling timers cover the gaps.
+chrome.tabs.onRemoved.addListener((id) => { if (id === ownedTabId) ownedTabId = null; });
+
 chrome.alarms.create('poll', { periodInMinutes: 0.5 });
 chrome.alarms.onAlarm.addListener(() => { pump(); });
 chrome.runtime.onStartup.addListener(() => { pump(); });
